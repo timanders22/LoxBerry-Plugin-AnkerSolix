@@ -823,9 +823,9 @@ if ($ak_rahmen) {
 <div class="sm-hinweis">
 <b><?= ak_e($ak_an['name']) ?></b> (<?= ak_e(ak_t('ALLG.ANLAGE')) ?> <?= ak_e($ak_nr) ?>)
 &middot; <?= ak_e(ak_t('ALLG.SOC')) ?> <b><?= $ak_an['soc'] === null ? '&ndash;' : ak_e($ak_an['soc']) . ' %' ?></b>
-&middot; <?= ak_e(ak_t('ALLG.PV')) ?> <?= $ak_an['pv'] === null ? '&ndash;' : ak_e($ak_an['pv']) . ' W' ?>
-&middot; <?= ak_e(ak_t('ALLG.BATTERIE')) ?> <?= $ak_an['batp'] === null ? '&ndash;' : ak_e($ak_an['batp']) . ' W' ?>
-&middot; <?= ak_e(ak_t('ALLG.HAUS')) ?> <?= $ak_an['haus'] === null ? '&ndash;' : ak_e($ak_an['haus']) . ' W' ?>
+&middot; <?= ak_e(ak_t('ALLG.PV')) ?> <?= $ak_an['pv'] === null ? '&ndash;' : ak_e($ak_an['pv']) . ' W' ?>&#32;
+&middot; <?= ak_e(ak_t('ALLG.BATTERIE')) ?> <?= $ak_an['batp'] === null ? '&ndash;' : ak_e($ak_an['batp']) . ' W' ?>&#32;
+&middot; <?= ak_e(ak_t('ALLG.HAUS')) ?> <?= $ak_an['haus'] === null ? '&ndash;' : ak_e($ak_an['haus']) . ' W' ?>&#32;
 &middot; <?= ak_e(ak_t('ALLG.MODUS')) ?> <?= ak_e($ak_an['modus_text']) ?>
 <?php if (isset($ak_an['prognose_rest']) && $ak_an['prognose_rest'] !== null) { ?>
 &middot; <?= ak_e(ak_t('ALLG.PROGNOSE')) ?> <?= ak_e($ak_an['prognose_rest']) ?> kWh

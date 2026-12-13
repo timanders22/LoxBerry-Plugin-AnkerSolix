@@ -90,7 +90,7 @@ fi
 # Nur dann darf es anlegen, starten und anhalten. Aus einem Pruefarchiv, einem
 # ausgepackten Archiv oder einer Baumkopie heraus waere der Ordnername "bin"
 # oder die Wurzel eine fremde - geschrieben wuerde in die laufende Anlage oder
-# ein zweiter Dienst gestartet. Ein Schutz faellt geschlossen aus (CLAUDE.md 4);
+# ein zweiter Dienst gestartet. Ein Schutz faellt geschlossen aus (Hausregeln 4);
 # "status" liest nur und bleibt erlaubt.
 INSTALLIERT=0
 [ "$SELF" = "$LBHOMEDIR/bin/plugins/$PNAME" ] && INSTALLIERT=1

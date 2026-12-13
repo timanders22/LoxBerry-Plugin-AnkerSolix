@@ -178,7 +178,7 @@ ak_dienste_beenden() {
 # ist nach purge_installation weg.
 LIEF="$BASE/config/plugins/$PFOLDER.backup.lief"
 # Warnungen werden gezaehlt: die Schlusszeile darf nicht besser aussehen als
-# ihr schlechtester Schritt (CLAUDE.md 6).
+# ihr schlechtester Schritt (Hausregeln 6).
 AK_WARN=0
 rm -f "$LIEF"
 if [ -f "$BASE/data/plugins/$PFOLDER/soll_laufen" ]; then

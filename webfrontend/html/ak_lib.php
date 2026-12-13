@@ -3551,7 +3551,7 @@ function ak_themen_abgleich()
     if ($dienst === null) {
         return array(-1, ak_t('TEST.A_THEMEN_UNBEKANNT'));
     }
-    // Eine leere Menge ist kein Einklang (CLAUDE.md, 6).
+    // Eine leere Menge ist kein Einklang (Hausregeln, 6).
     if (!$dienst) {
         return array(0, ak_t('TEST.A_THEMEN_LEER'));
     }
@@ -3840,7 +3840,7 @@ function ak_muster_eindeutig($saetze = null)
     $doppel = array();
     $anzahl = 0;
     foreach ($saetze as $satz => $namen) {
-        // Eine leere Feldliste ist kein "eindeutig" (CLAUDE.md, 6).
+        // Eine leere Feldliste ist kein "eindeutig" (Hausregeln, 6).
         if (!is_array($namen) || !$namen) {
             $doppel[] = $satz . ': ' . ak_t('TEST.A_MUSTER_LEER');
             continue;

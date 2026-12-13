@@ -223,7 +223,7 @@ function ak_pruefungen()
     }
 
     // Die Marke "Aktualisierung laeuft". Zu jeder Regel gehoert das Werkzeug,
-    // das sie findet (CLAUDE.md, 6): eine liegengebliebene Marke sperrt den
+    // das sie findet (Hausregeln, 6): eine liegengebliebene Marke sperrt den
     // Dienststart bis zu einer Stunde, und ohne diese Zeile stuende nirgends,
     // warum. Erreichbar ist der Reiter nur, solange sie NICHT gilt - die Seite
     // haelt sonst schon am Eingang an. Uebrig bleibt der Fall "liegt noch da,
