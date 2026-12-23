@@ -1448,6 +1448,14 @@ function ak_gleichwert_nachher($merker, $schluessel, $wert, $gelungen)
             unset($merker[$k]);
         }
     }
+    if (strpos($schluessel, 'modus|') === 0) {
+        $anlage = 'hauslast|' . explode('|', $schluessel)[1] . '|';
+        foreach (array_keys($merker) as $k) {
+            if (strpos((string) $k, $anlage) === 0) {
+                unset($merker[$k]);
+            }
+        }
+    }
     if ($schluessel !== '') {
         if ($gelungen) {
             $merker[$schluessel] = array('w' => (string) $wert, 't' => $jetzt);
@@ -2201,7 +2209,8 @@ function ak_befehl_absetzen($befehl, $wartezeit = null, $cfg = null)
     if (!is_dir($ordner) && !@mkdir($ordner, 0775, true) && !is_dir($ordner)) {
         return array(0, sprintf(ak_t('TEST.M_ABLAGE_ORDNER'), $ordner), 0);
     }
-    $kennung = bin2hex(random_bytes(8));
+    $uhr = explode(' ', microtime());
+    $kennung = sprintf('%08x%05x%03x', (int) $uhr[1], min(999999, (int) ((float) $uhr[0] * 1000000)), random_int(0, 4095));
     $datei = $ordner . '/' . $kennung . '.json';
     $tmp = $datei . '.tmp';
     if (@file_put_contents($tmp, json_encode($befehl)) === false || !@rename($tmp, $datei)) {
