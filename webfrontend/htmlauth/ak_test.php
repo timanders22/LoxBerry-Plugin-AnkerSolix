@@ -427,6 +427,9 @@ function ak_pruefungen()
     list($stand, $text) = ak_smactive_probe();
     $zeilen[] = ak_pruefzeile($stand, ak_t('TEST.F_SMACTIVE'), $text);
 
+    list($ak_bg, $ak_bs) = schaubild_pruefzeile(require __DIR__ . '/schaubild_linie.php');
+    $zeilen[] = ak_pruefzeile($ak_bg ? 1 : 0, ak_e(ak_t('SCHAUBILD.PRUEFUNG')), ak_e($ak_bs));
+
     list($stand, $text) = ak_vorgaben_abgleich();
     $zeilen[] = ak_pruefzeile($stand, ak_t('TEST.F_VORGABEN'), $text);
 

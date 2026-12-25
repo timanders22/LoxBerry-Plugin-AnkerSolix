@@ -75,11 +75,14 @@
  * Er ist nur im angemeldeten Bereich zu sehen, Reiter Test.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 // K16 (seit 0.9.32, Hausform Ferien/Marstek M2): keine PHP-Meldung in einer Antwort an Loxone, und keine
 // Antwort aus einem Zwischenspeicher - jede Zeile ist ein Zustand von jetzt.
 ini_set('display_errors', '0');
 require_once __DIR__ . '/ak_lib.php';
+schaubild_band_http('aktion', array('watt', 'prozent', 'wert', 'anlage'), array('selftest', 'status', 'energie', 'geraet', 'anlagen', 'roh'));
 header('Content-Type: text/plain; charset=utf-8');
 header('Cache-Control: no-store');
 
@@ -118,7 +121,7 @@ if ($ak_soll === '') {
     echo "Die Plugin-Oberflaeche wurde noch nie geoeffnet - es gibt noch kein Token.\n";
     exit;
 }
-if (!hash_equals($ak_soll, $ak_ist)) {
+if (!schaubild_band_frei(hash_equals($ak_soll, $ak_ist))) {
     ak_endpunkt_log('abweisung', ($ak_ist === '' ? 'ohne Token' : 'falsches Token')
         . ', Aktion ' . $ak_aktion_log);
     http_response_code(403);

@@ -5,6 +5,7 @@ require_once __DIR__ . '/meldung.php';     // Statusmeldungen an SignalBot (seit
  * sichern" und "Einstellungen zurueckspielen" verhalten sich in allen Plugins des Hauses gleich. Liegt neben
  * dieser Datei und schuetzt sich selbst gegen doppeltes Laden. */
 require_once __DIR__ . '/sicherung.php';
+require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 0.9.49, Regeln/07)
 require_once __DIR__ . '/uhrabgleich.php';   // gemeinsames Uhrmodul (Frage 95), Abschrift von Werkzeuge/gemeinsam/uhrabgleich.php
 /**
@@ -150,6 +151,7 @@ function ak_paths()
 function ak_vorgaben()
 {
     return ak_ansage_vorgaben() + array(
+        'schaubild'          => schaubild_vorgaben(),
         /* --- Konto und Takt --- */
         'land'               => 'DE',
         'intervall'          => 60,
@@ -257,7 +259,7 @@ function ak_vorgaben_dienst()
     $v = ak_vorgaben();
     unset($v['aktionstoken'], $v['wartezeit']);
     // Seit 0.9.32: der Lesezweig des Endpunkts und der Haken der Bruecke betreffen den Dienst nicht.
-    unset($v['endpunkt_ein'], $v['befehle_mqtt_ein']);
+    unset($v['endpunkt_ein'], $v['befehle_mqtt_ein'], $v['schaubild']);
     foreach (ak_ansage_schluessel() as $ak_as) { unset($v[$ak_as]); }     // 0.9.35: Die Sprachansagen betreffen den Dienst nicht
     // Die Schreiber-Wache (Energie-1 C1) lebt nur im Endpunkt; der Dienst kennt sie
     // nicht und braucht sie nicht (sonst meldete der Vorgaben-Abgleich "nur PHP").
@@ -4363,6 +4365,17 @@ function ak_ansage_vorgaben()
     return array('tts' => ansage_werk_block(), 'ansage_regeln' => ansage_regeln_vorgaben(), 'ansage_haken' => array('ausfall' => 1, 'rueckfall' => 1), 'meldung' => meld_vorgaben(ak_meld_haken_vorgabe(), ak_meld_haken_vorgabe()), 'ansage_token_herkunft' => array(), 'ansage_aus_datei' => 0);
 }
 
+/** Der Satz, warum ein Schluessel der Sprachansagen nicht gilt (nie ein Wert); ohne Kennung des Moduls der allgemeine Satz. */
+function ak_ansage_warum($k, $w)
+{
+    $g = '';
+    if ($k === 'tts' && is_array($w)) { ansage_wert_pruefen(ansage_sicherung_bereinigen($w), $g, ak_ansage_modi()); }
+    if ($k === 'ansage_regeln' && is_array($w)) { ansage_regeln_wert($w, $g); }
+    if ($g === '') { return ak_t('ANSAGEPLUGIN.M_FEHL'); }
+    $t = ansage_kennung_text($g, ak_ansage_k());
+    return strpos($t, $k . '.') === 0 ? $t : $k . ': ' . $t;
+}
+
 /** Wertpruefung fuer die Sprachansagen: null = nicht meine Schluessel, sonst tauglich ja/nein. */
 function ak_ansage_wert($k, $w)
 {
@@ -4795,7 +4808,7 @@ function ak_sicherung_beschreibung()
                           * wird sie abgewiesen. Gemessen am Block der DATEI, denn Regel 3 des Moduls setzt ein leeres
                           * Feld vorher auf den geltenden Wert. */
                          if (ansage_sicherung_mangel($roh) || ak_ansage_wert('tts', ansage_sicherung_bereinigen($w)) !== true) {
-                             return 'tts: ' . ak_t('ANSAGEPLUGIN.M_FEHL');
+                             return ak_e(ak_ansage_warum('tts', $w));
                          }
                          return '';
                      },
@@ -4806,6 +4819,7 @@ function ak_sicherung_beschreibung()
         'ansage_regeln' => sicherung_block(array_keys(ansage_regeln_vorgaben())),
         'ansage_haken' => sicherung_block(array_keys($av['ansage_haken'])),
         'meldung'      => meld_sicherung_knoten(ak_ansage_anlaesse(), ak_meld_k()),     // 0.9.49
+        'schaubild'    => schaubild_sicherung_knoten(array('t' => 'ak_t')),
         /* je Anlagennummer (1-99) min und max: dynamische Namen, die Pruefung der Linie entscheidet */
         'anlagen_grenzen' => sicherung_offen(),
         'zugang' => sicherung_block(array('email', 'passwort')),
@@ -4854,7 +4868,7 @@ function ak_sicherung_beschreibung()
  */
 function ak_sicherung_spaete_schluessel()
 {
-    return array_merge(ak_sicherung_spaeter(), array('tts', 'ansage_regeln', 'ansage_haken'));
+    return array_merge(ak_sicherung_spaeter(), array('tts', 'ansage_regeln', 'ansage_haken', 'schaubild'));
 }
 
 /**
@@ -5014,7 +5028,8 @@ function ak_sicherung_nachziehen($neu, $jetzt, $r, $mqtt_vorher, $zugang_vorher)
 function ak_sicherung_wert($k, $w)
 {
     $ak_aw = ak_ansage_wert($k, $w);     // 0.9.35
-    if ($ak_aw !== null) { return $ak_aw ? '' : ak_t('ANSAGEPLUGIN.M_FEHL'); }
+    if ($ak_aw !== null) { return $ak_aw ? '' : ak_e(ak_ansage_warum((string) $k, $w)); }
+    if ($k === 'schaubild') { return ak_e(implode(' ', array_map(function ($x) { return schaubild_t($x, array('t' => 'ak_t')); }, schaubild_block_pruefen($w)))); }
     $zahlen = ak_zahlgrenzen();
     if (isset($zahlen[$k])) {
         // is_int: true/false und "5" werden abgewiesen, nicht umgedeutet.

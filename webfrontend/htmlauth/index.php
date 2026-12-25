@@ -2,7 +2,7 @@
 /**
  * Anker SOLIX - Bedienoberflaeche
  *
- * Reiter: Einstellungen | MQTT | Einbindung in Loxone | Test | Logdateien
+ * Reiter: Einstellungen | Schaubild | MQTT | Einbindung in Loxone | Test | Logdateien
  *
  * Diese Datei ist NUR Oberflaeche. Der Datenabruf laeuft im Dienst
  * (bin/ankersolix.py), der Miniserver spricht mit webfrontend/html/index.php.
@@ -15,6 +15,9 @@
  * Kompatibel mit PHP 7.4 und PHP 8.x (LoxBerry 3.x/4.x).
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('tts_ziel_art' => 1, 'tts_ziel_ein' => 1, 'tts_ziel_laut' => 1, 'tts_ziel_loeschen' => 1,
+    'tts_ziel_sprache' => 1, 'tts_ziel_wo' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 
 /* Bibliothek einbinden. Sie liegt unter webfrontend/html/, weil der
@@ -97,6 +100,7 @@ if (ak_upgrade_laeuft()) {
  * (ak_kongruenz) nach. */
 $ak_reiter = array(
     'settings' => 'REITER.EINSTELLUNGEN',
+    'schaubild' => 'SCHAUBILD.REITER',
     'mqtt'     => null,                    // Eigenname, nicht uebersetzt
     'loxone'   => 'REITER.LOXONE',
     'test'     => 'REITER.TEST',
@@ -153,6 +157,15 @@ $ak_formtoken = ak_formtoken($ak_cfg);
 if ($ak_post && !ak_formtoken_gueltig($ak_cfg, isset($_POST['formtoken']) ? (string) $_POST['formtoken'] : '')) {
     $ak_fehler[] = ak_t('ALLG.FORMTOKEN');
     $ak_post = false;
+}
+
+$ak_bild = require __DIR__ . '/schaubild_linie.php';
+$ak_bild_felder = '<input data-role="none" type="hidden" name="formtoken" value="' . ak_e($ak_formtoken) . '"><input data-role="none" type="hidden" name="activetab" value="tab-schaubild">';
+if (!$ak_post_roh) { schaubild_abruf($ak_bild, $ak_bild_felder); }
+if ($ak_post && isset($_POST['action']) && $_POST['action'] === 'schaubild') {
+    list($ak_bild_ok, $ak_bild_satz) = schaubild_absenden($ak_bild, $_POST);
+    if ($ak_bild_ok) { $ak_meldungen[] = ak_e($ak_bild_satz); } else { $ak_fehler[] = ak_e($ak_bild_satz); }
+    $ak_tab = 'tab-schaubild';
 }
 
 /* Die Einmalmeldung der vorigen Anfrage - NUR beim GET (B11, Befund
@@ -553,6 +566,7 @@ $ak_cfg = ak_config(true);
 $ak_token = ak_token();
 $ak_cfg['aktionstoken'] = $ak_token;
 $ak_formtoken = ak_formtoken($ak_cfg);
+$ak_bild_felder = '<input data-role="none" type="hidden" name="formtoken" value="' . ak_e($ak_formtoken) . '"><input data-role="none" type="hidden" name="activetab" value="tab-schaubild">';
 $ak_zg = ak_zugang();
 $ak_anlagen = ak_anlagen();
 $ak_geraete = ak_geraete();
@@ -705,7 +719,14 @@ if ($ak_rahmen) {
 .sm-pre { background: #f4f4f4; border: 1px solid #ccc; padding: 10px; font-size: 0.85em;
     overflow: auto; margin: 8px 0; white-space: pre-wrap; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
-.sm-knopfreihe form { margin: 0; display: flex; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn {
     flex: 0 0 auto; min-width: 250px; text-align: center; display: inline-flex;
     align-items: center; justify-content: center; line-height: 1.25;
@@ -862,6 +883,8 @@ if ($ak_rahmen) {
 <div class="sm-tabs">
 	<a class="sm-tab<?= $ak_tab === 'tab-settings' ? ' sm-active' : '' ?>" data-ziel="tab-settings"
 	   href="index.php?form=settings"><?= ak_e(ak_t('REITER.EINSTELLUNGEN')) ?></a>
+	<a class="sm-tab<?= $ak_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" data-ziel="tab-schaubild"
+	   href="index.php?form=schaubild"><?= ak_e(ak_t('SCHAUBILD.REITER')) ?></a>
 	<a class="sm-tab<?= $ak_tab === 'tab-mqtt' ? ' sm-active' : '' ?>" data-ziel="tab-mqtt"
 	   href="index.php?form=mqtt">MQTT</a>
 	<a class="sm-tab<?= $ak_tab === 'tab-loxone' ? ' sm-active' : '' ?>" data-ziel="tab-loxone"
@@ -1194,6 +1217,12 @@ if ($ak_rahmen) {
     <button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="ak_zurueck" value="1"><?= ak_e(ak_t('EINST.K_ZURUECK')) ?></button>
   </form>
 </div>
+</div>
+
+<!-- ================= Reiter: Schaubild ================= -->
+<div class="sm-seite<?= $ak_tab === 'tab-schaubild' ? ' sm-active' : '' ?>" id="tab-schaubild">
+<h2><?= ak_e(ak_t('SCHAUBILD.REITER')) ?></h2>
+<?= schaubild_reiter_html($ak_bild, $ak_bild_felder) ?>
 </div>
 
 <!-- ================= Reiter: MQTT ================= -->
@@ -2034,6 +2063,7 @@ if (isset($_GET['rohdaten'])) {
 	zeige(<?= json_encode($ak_tab) ?>);
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 <?php
 if ($ak_rahmen) {
     LBWeb::lbfooter();

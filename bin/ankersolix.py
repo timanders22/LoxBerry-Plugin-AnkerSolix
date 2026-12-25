@@ -2425,11 +2425,15 @@ async def warteschlange(api, cfg: dict) -> bool:
         try:
             alter = time.time() - datei.stat().st_mtime
         except OSError:
-            alter = 0.0
+            alter = None
         try:
             datei.unlink()
-        except OSError:
-            pass
+        except OSError as err:
+            melde_gebremst("befehl_entnehmen",
+                           f"Befehl {kennung}: die Datei liess sich nicht aus der "
+                           f"Warteschlange nehmen ({err}) - er wird hier nicht "
+                           f"ausgefuehrt.", 60)
+            continue
         if not b:
             antwort_schreiben(kennung, 0, "Befehlsdatei war leer oder unlesbar.")
             continue
@@ -2442,12 +2446,13 @@ async def warteschlange(api, cfg: dict) -> bool:
         # da. Eine Hauslast von heute Vormittag jetzt an die Solarbank zu
         # schicken, ist schlimmer als sie gar nicht zu schicken: es greift
         # unerwartet in die Speicherlogik ein, und niemand versteht, warum.
-        if alter > BEFEHL_HOECHSTALTER:
+        if alter is None or not -5 <= alter <= BEFEHL_HOECHSTALTER:
+            alter = "unbekannt viele" if alter is None else int(alter)
             antwort_schreiben(kennung, 0,
-                              f"Befehl war {int(alter)} s alt und wurde verworfen "
+                              f"Befehl war {alter} s alt und wurde verworfen "
                               f"(Grenze {BEFEHL_HOECHSTALTER} s). Bitte erneut ausloesen.")
-            _LOG.warning("Befehl %s (%s) verworfen: %d s alt.",
-                         kennung, b.get("aktion"), int(alter))
+            _LOG.warning("Befehl %s (%s) verworfen: %s s alt.",
+                         kennung, b.get("aktion"), alter)
             continue
         try:
             ok, meldung, zusatz = await befehl_ausfuehren(api, cfg, b)

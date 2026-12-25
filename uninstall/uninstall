@@ -45,6 +45,12 @@ case "$3" in
         fi ;;
 esac
 
+# plugininstall.pl ruft beim Entfernen jedes data/system/uninstall/<name>* auf; $2 ist der Name des entfernten Plugins.
+if [ -n "$2" ] && [ "$2" != "ankersolix" ]; then
+    echo "<INFO> Deinstallation von '$2' - dieses Skript gehoert zu 'ankersolix' und tut nichts."
+    exit 0
+fi
+
 SELF=$(cd "$(dirname "$0")" && pwd)
 ARGV3=$3
 ARGV5=$5

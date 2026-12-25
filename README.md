@@ -16,6 +16,16 @@ System X1.
 > Einspeisegrenze, Notstromreserve und die Begrenzung des Wechselrichters. Sie
 > greifen über `set_station_parm` beziehungsweise `set_device_pv_power` ein.
 
+## Neu in 0.9.53
+
+- **Neuer Reiter „Schaubild“:** Er zeigt den Energiefluss zwischen Photovoltaik, Speicher, Haus und Netz, den Ladestand mit der Reserve und den Verlauf von Ladestand und Leistung über 24 Stunden. Hauslast, Betriebsart, Entladegrenze und Einspeisegrenze lassen sich dort je Anlage vorgeben; das Schalten ist ab Werk aus. Ein Probelauf nennt vorher, was gesendet würde und was es aufhielte, und die Seite führt die letzten 20 Befehle auf.
+- **Berichtigt – Aufträge aus der Warteschlange:** Lässt sich eine Auftragsdatei nicht aus der Warteschlange nehmen (etwa wegen falscher Dateirechte), wird der Auftrag nicht mehr ausgeführt, sondern im Protokoll gemeldet. Bisher wäre er bei jedem Durchgang erneut ausgeführt worden. Ein Auftrag, dessen Alter sich nicht feststellen lässt, wird verworfen.
+- **Berichtigt – Entfernen eines anderen Plugins:** LoxBerry ruft beim Entfernen eines Plugins auch die Entfernungsskripte der Plugins auf, deren Name gleich beginnt. Dieses Plugin prüft jetzt, ob es selbst gemeint ist, und tut sonst nichts.
+- Das Dienstskript erkennt das LoxBerry-Verzeichnis nur noch an, wenn darin `config/system/general.json` liegt.
+- Beschriftungen sind mit ihrem Eingabefeld verbunden: Ein Klick auf den Text setzt den Cursor in das Feld, und ein Vorleseprogramm nennt es.
+- Kommt ein Eingabewert als Liste statt als Text, antwortet das Plugin mit „400“ und einer Erklärung statt mit einer PHP-Meldung.
+- Reiter *Test*: Ist ein Eintrag der Sprachausgabe ungültig, nennt die Prüfzeile ihn samt Grund. Bisher stand dort nur, dass die Ansage aus ist.
+
 ## Neu in 0.9.52
 
 - **Behoben – Hauslast nach einem Wechsel der Betriebsart:** Dieselbe Hauslast binnen 60 Sekunden galt auch dann als unverändert, wenn dazwischen die Betriebsart gewechselt hatte. Ein Wechsel der Betriebsart verwirft jetzt die gemerkte Hauslast.
