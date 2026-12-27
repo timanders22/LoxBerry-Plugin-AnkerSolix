@@ -9,6 +9,8 @@
 # [upgrade_daten] upgrade_daten.sh (neben diesem Skript) den ganzen Datenordner.
 UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
 [ -f "$(dirname "$0")/upgrade_daten.sh" ] || { echo "<FAIL> Der Baustein upgrade_daten.sh fehlt neben $(basename "$0") - das Paket ist unvollstaendig, nichts angefasst."; exit 2; }
+# [upgrade_daten] Einstellungen und Dienstmerker festhalten; nach einem abgebrochenen Update zuerst dessen Stand herstellen.
+. "$(dirname "$0")/upgrade_daten.sh" && upgrade_daten_anfang "$UPGD_ORDNER" "$UPGD_WURZEL" "$(dirname "$0")"
 
 ARGV3=$3
 ARGV5=$5
@@ -182,7 +184,7 @@ LIEF="$BASE/config/plugins/$PFOLDER.backup.lief"
 # ihr schlechtester Schritt (Hausregeln 6).
 AK_WARN=0
 rm -f "$LIEF"
-if [ -f "$BASE/data/plugins/$PFOLDER/soll_laufen" ]; then
+if [ -f "$BASE/data/plugins/$PFOLDER/soll_laufen" ] || [ -f "$BASE/data/plugins/$PFOLDER/wartet_auf_zugang" ]; then
     # Zugesagt wird der Neustart nur, wenn der Merker wirklich liegt. Bis 0.9.18
     # stand hier  : > "$LIEF" || true  und die Zusage danach unbedingt; in
     # einem nicht beschreibbaren config/plugins/ entstand kein Merker, und die
@@ -203,8 +205,10 @@ fi
 # 1 aus anhalten()) als "angehalten" (U2). anhalten() sagt "angehalten" erst,
 # nachdem es nachgesehen hat, und "laeuft nicht", wenn es nichts fand.
 if [ -x "$DIENST" ]; then
+    GESCHEITERT=$(cat "$BASE/data/plugins/$PFOLDER/start_gescheitert" 2>/dev/null)
     STOP_AUS=$("$DIENST" stop 2>&1)
     STOP_RC=$?
+    [ -n "$GESCHEITERT" ] && echo "$GESCHEITERT" 2>/dev/null > "$BASE/data/plugins/$PFOLDER/start_gescheitert"
     STOP_LETZTE=$(printf '%s\n' "$STOP_AUS" | tail -n 1)
     if [ "$STOP_RC" = 0 ] && [ "$STOP_LETZTE" = "angehalten" ]; then
         echo "<INFO> Laufender Dienst angehalten."

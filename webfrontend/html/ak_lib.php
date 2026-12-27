@@ -8,6 +8,7 @@ require_once __DIR__ . '/sicherung.php';
 require_once __DIR__ . '/schaubild.php';
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 0.9.49, Regeln/07)
 require_once __DIR__ . '/uhrabgleich.php';   // gemeinsames Uhrmodul (Frage 95), Abschrift von Werkzeuge/gemeinsam/uhrabgleich.php
+require_once __DIR__ . '/gesund.php';
 /**
  * Anker SOLIX - gemeinsame Bibliothek
  *
@@ -109,6 +110,7 @@ function ak_paths()
             'config'    => $home . '/config/plugins/' . $dir . '/ankersolix.json',
             'zugang'    => $home . '/config/plugins/' . $dir . '/zugang.json',
             'sicherung' => $home . '/config/plugins/' . $dir . '.backup.ankersolix.json',
+            'zugang_sicherung' => $home . '/config/plugins/' . $dir . '.backup.zugang.json',
             'datadir'   => $home . '/data/plugins/' . $dir,
             'bindir'    => $home . '/bin/plugins/' . $dir,
             'logdir'    => $home . '/log/plugins/' . $dir,
@@ -127,6 +129,7 @@ function ak_paths()
         'config'    => $basis . '/config/ankersolix.json',
         'zugang'    => $basis . '/config/zugang.json',
         'sicherung' => $basis . '/config/ankersolix.backup.json',
+        'zugang_sicherung' => $basis . '/config/zugang.backup.json',
         'datadir'   => $basis . '/data',
         'bindir'    => $basis . '/bin',
         'logdir'    => $basis . '/log',
@@ -317,14 +320,16 @@ function ak_json_lesen($pfad, &$stand = null, &$roh_aus = null)
  */
 function ak_json_schreiben($pfad, $daten, $rechte = null)
 {
-    $ordner = dirname($pfad);
-    if (!is_dir($ordner) && !@mkdir($ordner, 0775, true) && !is_dir($ordner)) {
-        return false;
-    }
     $json = json_encode($daten, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     // json_encode liefert bei ungueltigem UTF-8 false. Ohne diese Pruefung
     // schriebe der Aufrufer eine leere Datei - und meldete Erfolg.
-    if ($json === false) {
+    return $json !== false && ak_text_schreiben($pfad, $json, $rechte);
+}
+
+function ak_text_schreiben($pfad, $json, $rechte = null)
+{
+    $ordner = dirname($pfad);
+    if (!is_dir($ordner) && !@mkdir($ordner, 0775, true) && !is_dir($ordner)) {
         return false;
     }
     $tmp = $pfad . '.tmp.' . getmypid();
@@ -649,7 +654,43 @@ function ak_zugang_speichern($email, $passwort)
                       : (isset($alt['passwort']) ? $alt['passwort'] : ''),
     );
     // Rechte beim ANLEGEN - hier steht ein Passwort im Klartext.
-    return ak_json_schreiben($p['zugang'], $neu, 0600);
+    if (!ak_json_schreiben($p['zugang'], $neu, 0600)) {
+        return false;
+    }
+    // Ohne Passwort bleibt die Zweitschrift, wie sie ist (ebenso preupgrade.sh).
+    if ($neu['passwort'] !== '' && !ak_json_schreiben($p['zugang_sicherung'], $neu, 0600)) {
+        ak_log_wenn_neu('zugang_zweitschrift', 'Die Zweitschrift der Zugangsdaten liess sich nicht erneuern.');
+    }
+    if ($neu['email'] !== '' && $neu['passwort'] !== '') { ak_warten_beenden(); }
+    return true;
+}
+
+/** Der Dienst sollte laufen, ihm fehlten nur die Zugangsdaten: Jetzt startet ihn der Waechter und raeumt den Merker ab. */
+function ak_warten_beenden()
+{
+    $d = ak_paths()['datadir'];
+    if (is_file($d . '/wartet_auf_zugang')) { @touch($d . '/soll_laufen'); }
+}
+
+/** Fehlende, leere oder beschaedigte zugang.json aus der Zweitschrift zurueckholen. Nur aus der Oberflaeche rufen. */
+function ak_zugang_heilen()
+{
+    $p = ak_paths();
+    clearstatcache(true, $p['zugang']);
+    if (ak_json_lesen($p['zugang'], $stand, $roh) || ak_upgrade_laeuft()
+        || (is_file($p['zugang']) && $roh === null)
+        || !ak_json_lesen($p['zugang_sicherung'], $zstand, $zweit)) {
+        return false;
+    }
+    if ($stand === 'kaputt' && !is_file($p['zugang'] . '.kaputt')) {
+        ak_text_schreiben($p['zugang'] . '.kaputt', $roh, 0600);
+    }
+    $ok = ak_text_schreiben($p['zugang'], $zweit, 0600);
+    if ($ok) { ak_warten_beenden(); }
+    ak_log_wenn_neu($ok ? 'zugang_geheilt' : 'zugang_heilen', $ok
+        ? 'Die Zugangsdaten fehlten oder waren unlesbar und wurden aus der Zweitschrift wiederhergestellt.'
+        : 'Die Zugangsdaten fehlen oder sind unlesbar und liessen sich aus der Zweitschrift nicht wiederherstellen.');
+    return $ok;
 }
 
 /** Zufallstoken fuer den unangemeldeten Endpunkt. */
@@ -943,6 +984,12 @@ function ak_dienst_pid()
 function ak_dienst_soll()
 {
     return is_file(ak_paths()['datadir'] . '/soll_laufen') ? 1 : 0;
+}
+
+/** Der letzte Start ist gescheitert (Merker aus bin/dienst.sh). */
+function ak_start_gescheitert()
+{
+    return is_file(ak_paths()['datadir'] . '/start_gescheitert');
 }
 
 /**
@@ -2612,74 +2659,16 @@ function ak_mqtt_namenstabelle($cfg)
 
 /* ---------------- Gateway V2: Selbsttest der Haken (Nachtwelle N4, 0.9.33) ---------------- */
 
-/**
- * Die Abos des MQTT-Gateways V2 aus config/system/subscriptions.json (Subscriptions[].Id je Thema, Noncached):
- * array(Thema => Noncached ja/nein), null = nicht lesbar. Form wie MGiSmart 1.1.28 mg_v2_abos() und Govee 0.9.30
- * gv_mqtt_v2_haken_lage(); die Datei liest ak_v2_haken_lage().
- */
+/** Die angehakten Themen des MQTT-Gateways V2 (gesund.php): Thema => Noncached, null = nicht lesbar. */
 function ak_v2_abos($daten)
 {
-    if (!is_array($daten)) {
-        return null;
-    }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($daten[$s]) && is_array($daten[$s])) {
-            $liste = $daten[$s];
-            break;
-        }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) {
-            continue;
-        }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) {
-                $id = $e[$k];
-                break;
-            }
-        }
-        if ($id === '') {
-            continue;
-        }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-            }
-        }
-        $abo[$id] = $nc;
-    }
-    return $abo;
+    return gesund_abos($daten);
 }
 
-/**
- * Soll gegen Ist, rein (liest nichts): array(1|0, fehlt[], noncached_fehlt[], noncached_zu_viel[], angehakt, soll).
- * Soll je Zeile array('thema' => volles Thema, 'name' => Gateway-Name, 'noncached' => bool). Noncached wird in
- * beide Richtungen verglichen: fehlt es, reicht das Gateway einen gleichen Wert nicht weiter; steht es zu viel, geht
- * jeder Wert erneut an den Miniserver.
- */
+/** Soll gegen Ist (gesund.php): array(1|0, fehlt, noncached_fehlt, noncached_zu_viel, angehakt, soll). */
 function ak_v2_haken_abgleich(array $soll, array $abo)
 {
-    $fehlt = array();
-    $nc_fehlt = array();
-    $nc_zuviel = array();
-    $da = 0;
-    foreach ($soll as $e) {
-        if (!array_key_exists($e['thema'], $abo)) {
-            $fehlt[] = $e['name'];
-            continue;
-        }
-        $da++;
-        if ($e['noncached'] && !$abo[$e['thema']]) {
-            $nc_fehlt[] = $e['name'];
-        } elseif (!$e['noncached'] && $abo[$e['thema']]) {
-            $nc_zuviel[] = $e['name'];
-        }
-    }
-    return array(($fehlt || $nc_fehlt || $nc_zuviel) ? 0 : 1, $fehlt, $nc_fehlt, $nc_zuviel, $da, count($soll));
+    return gesund_haken_abgleich($soll, $abo);
 }
 
 /**
@@ -2842,7 +2831,7 @@ function ak_bruecke_meldungen($r)
 }
 
 /**
- * Lage der Befehlsbruecke fuer Reiter Test und healthcheck: Dienst laeuft (argumentweise), zustand.json juenger
+ * Lage der Befehlsbruecke fuer den Reiter Test: Dienst laeuft (argumentweise), zustand.json juenger
  * als 180 s, Abo steht. Rueckgabe array(true|false|null, Text) - null heisst "aus" (Haken).
  */
 function ak_bruecke_lage()
@@ -3146,58 +3135,50 @@ function ak_paho_fassung()
     return trim(implode('', $ausgabe));
 }
 
-/* ---------------- healthcheck (V4, E-E14; Bauart Docker NG 1.3.20) ---------------- */
+/* ---------------- Healthcheck ---------------- */
 
-/**
- * Der Befund fuer bin/healthcheck - nur aus Dateien, die es gibt: keine Cloud-Anfrage, kein Broker.
- * Rueckgabe array(status, text): 3 Fehler, 4 Warnung, 6 Hinweis, 5 in Ordnung (Skala von LoxBerry).
- */
-function ak_gesundheit()
+/** Der Waechter startete den Dienst in den letzten 24 h neu; nach dem Hochfahren des LoxBerry ist das ueblich. */
+function ak_gesund_waechter()
+{
+    list($n, $um) = ak_waechter_stand();
+    $ts = $um !== '' ? strtotime($um) : false;
+    $seit = gesund_laufzeit();
+    $spanne = $seit >= 0 ? min(86400, $seit - 600) : 86400;
+    return $n > 0 && $ts !== false && time() - $ts < $spanne ? array(4, sprintf(ak_t('GESUND.WAECHTER'), $n, $um)) : null;
+}
+
+/** Fakten fuer den Healthcheck; Rueckgabe siehe Kopf von gesund.php. */
+function ak_gesund_lage()
 {
     $p = ak_paths();
-    if ($p['home'] === '') {
-        return array(3, ak_t('HEALTH.UNVOLLSTAENDIG'));
-    }
+    ak_json_lesen($p['zugang'], $z_stand);
     $cfg = ak_config(false);
     $z = ak_zugang();
-    $pid = ak_dienst_pid();
+    $fehlt = array();
+    if ($z_stand !== 'kaputt') {
+        if ($z['email'] === '') { $fehlt[] = ak_t('EINST.L_EMAIL'); }
+        if ($z['laenge'] === 0) { $fehlt[] = ak_t('EINST.L_PASSWORT'); }
+    }
+    $neu = count($fehlt) === 2;
+    $b = array(gesund_b_konfig($z_stand === 'kaputt'),
+        $neu ? gesund_b_einrichten(gesund_aufzaehlung($fehlt)) : gesund_b_fehlt($fehlt));
+    $laeuft = ak_dienst_pid() > 0;
     $alter = ak_alter();
-    // 3: Dienst soll laufen und laeuft nicht, oder ok seit melden_alter nicht mehr.
-    if (ak_dienst_soll() && $pid === 0) {
-        return array(3, ak_t('HEALTH.DIENST_STEHT'));
+    if (!$neu) {
+        $b[] = gesund_b_dienst(ak_dienst_soll() === 1 || ak_start_gescheitert(), $laeuft);
+        $b[] = ak_gesund_waechter();
     }
-    if ($pid > 0 && $alter > (int) $cfg['melden_alter']) {
-        return array(3, sprintf(ak_t('HEALTH.CLOUD_STILL'), (int) floor($alter / 60)));
-    }
-    // 4: Waechter griff in den letzten 24 h, Bruecke haengt, MQTT ohne Gateway-Eingang.
-    list($wn, $wz) = ak_waechter_stand();
-    $wt = $wz !== '' ? strtotime($wz) : false;
-    if ($wn > 0 && $wt !== false && time() - $wt < 86400) {
-        return array(4, sprintf(ak_t('HEALTH.WAECHTER'), (int) $wn, $wz));
-    }
-    if (!empty($cfg['befehle_mqtt_ein']) && !empty($cfg['mqtt_ein'])) {
-        list($bs, $bt) = ak_bruecke_lage();
-        if ($bs === false) {
-            return array(4, ak_t('HEALTH.BRUECKE') . ' ' . strip_tags($bt));
+    if (!$neu && $laeuft) {
+        $b[] = gesund_b_alter('ABRUF', $alter, max((int) $cfg['melden_alter'], ak_ok_grenze($cfg)), null,
+            gesund_dateialter($p['datadir'] . '/dienst.pid'));
+        if ($alter >= 0 && !ak_anlagen() && !ak_geraete()) { $b[] = array(4, ak_t('GESUND.KEINE_ANLAGE')); }
+        if (!empty($cfg['strompreis_ein'])) {
+            list(, $text, $lage) = ak_preis_lage($cfg);
+            if ($lage !== 'haus') { $b[] = array(6, sprintf(ak_t('GESUND.PREIS'), $text)); }
         }
     }
-    if (!empty($cfg['mqtt_ein']) && (int) ak_mqtt_zustand()['udpport'] === 0) {
-        return array(4, ak_t('HEALTH.KEIN_UDP'));
-    }
-    // 6: noch nicht eingerichtet; Preisquelle schweigt.
-    if ($z['email'] === '' || $z['laenge'] === 0) {
-        return array(6, ak_t('HEALTH.NICHT_EINGERICHTET'));
-    }
-    if (!empty($cfg['strompreis_ein'])) {
-        list($ps, $pt, $pl) = ak_preis_lage($cfg);
-        if ($pl !== 'haus') {
-            return array(6, ak_t('HEALTH.PREIS') . ' ' . strip_tags($pt));
-        }
-    }
-    if ($pid === 0) {
-        return array(6, ak_t('HEALTH.DIENST_AUS'));
-    }
-    return array(5, sprintf(ak_t('HEALTH.OK'), $alter < 0 ? '-' : (string) $alter, count(ak_anlagen())));
+    return array('bereit' => !$neu, 'befunde' => $b, 'gut' => gesund_gut('ABRUF', $alter),
+        'mqtt' => empty($cfg['mqtt_ein']) ? '' : 'udp', 'haken' => empty($cfg['mqtt_ein']) ? null : ak_v2_haken_soll($cfg));
 }
 
 /* ---------------- Verlauf ---------------- */
@@ -3386,10 +3367,9 @@ function ak_mqtt_zustand()
         }
         return isset($m[$klein]) ? $m[$klein] : '';
     };
-    $auto = $hol('Gatewayautostart', 'gatewayautostart');
     return array(
         'gefunden'   => 1,
-        'autostart'  => in_array((string) $auto, array('1', 'true'), true) ? 1 : 0,
+        'autostart'  => gesund_autostart($hol('Gatewayautostart', 'gatewayautostart')) ? 1 : 0,
         /* Die FASSUNG des MQTT-Gateways, ab Werk 1. Sie entscheidet, was der
          * Anwender eintragen muss: unter V1 jedes Thema von Hand, ab V2
          * erscheint die Themengruppe von selbst in den Subscriptions.

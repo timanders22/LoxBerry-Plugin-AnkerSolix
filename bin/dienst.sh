@@ -100,6 +100,10 @@ PLOG="$LBHOMEDIR/log/plugins/$PNAME"
 PCONFIG="$LBHOMEDIR/config/plugins/$PNAME"
 PID="$PDATA/dienst.pid"
 SOLL="$PDATA/soll_laufen"
+# Der letzte Start ist gescheitert (Unixzeit).
+GESCHEITERT="$PDATA/start_gescheitert"
+# Der Dienst sollte laufen, nur die Zugangsdaten fehlten: ak_zugang_heilen() setzt den Sollmerker dann wieder.
+WARTET="$PDATA/wartet_auf_zugang"
 # Die Marke "Aktualisierung laeuft". Sie liegt NEBEN dem Datenordner, weil
 # purge_installation den Ordner selbst loescht (Regeln/06). preupgrade.sh legt
 # sie als Erstes an, postinstall.sh entfernt sie per trap - auch nach einem
@@ -241,6 +245,11 @@ marke_gilt() {
     [ "$ak_alter" -ge -300 ] && [ "$ak_alter" -lt 3600 ]
 }
 
+start_gescheitert() {
+    mkdir -p "$(dirname "$GESCHEITERT")" 2>/dev/null
+    { date +%s > "$GESCHEITERT"; } 2>/dev/null
+}
+
 starten() {
     # Startsperre (Befund Code 7): zwei gleichzeitige Starts (Knopf und
     # Minutenwaechter) ergaben bis 0.9.21 zwei Dienste - beide sahen "laeuft
@@ -257,7 +266,7 @@ starten() {
     if [ "$AK_TROTZ_MARKE" != "1" ] && marke_gilt; then
         # Ende mit 0: eine laufende Aktualisierung ist kein Fehler. Der
         # Waechter soll deshalb auch keine Fehlerzeile schreiben.
-        echo "Eine Aktualisierung dieses Plugins laeuft - der Dienst wird danach gestartet."
+        echo "Eine Aktualisierung dieses Plugins laeuft - jetzt wird nichts gestartet. Lief der Dienst vorher und wurde er seitdem nicht angehalten, startet ihn die Installation am Ende selbst; sonst danach erneut starten."
         return 0
     fi
     LAUFEND=$(dienste)
@@ -268,6 +277,7 @@ starten() {
         # Mustersuche darf hier nie hinein (der Fehler der Bewaesserungslinie,
         # Bestand-2026-09-18/klasse-F, Zeile 11).
         echo "$ERSTE" > "$PID" 2>/dev/null
+        rm -f "$GESCHEITERT" "$PDATA.upgrade_anfang/merker/"*
         echo "laeuft bereits (PID $ERSTE)"
         return 0
     fi
@@ -277,10 +287,12 @@ starten() {
     if [ ! -x "$PY" ]; then
         echo "FEHLER: virtuelle Python-Umgebung fehlt ($PY). Plugin neu installieren."
         rm -f "$SOLL"
+        start_gescheitert
         return 1
     fi
     if [ ! -f "$PCONFIG/zugang.json" ]; then
         echo "FEHLER: Zugangsdaten fehlen ($PCONFIG/zugang.json). Erst in der Oberflaeche eintragen."
+        [ -f "$SOLL" ] && { : > "$WARTET"; rm -f "$GESCHEITERT"; }
         rm -f "$SOLL"
         return 1
     fi
@@ -295,6 +307,7 @@ except Exception:
 ok = isinstance(z, dict) and str(z.get("email") or "").strip() != "" and str(z.get("passwort") or "") != ""
 sys.exit(0 if ok else 1)' "$PCONFIG/zugang.json" >/dev/null 2>&1; then
         echo "FEHLER: Zugangsdaten unvollstaendig - E-Mail oder Passwort leer ($PCONFIG/zugang.json). Erst in der Oberflaeche eintragen."
+        [ -f "$SOLL" ] && { : > "$WARTET"; rm -f "$GESCHEITERT"; }
         rm -f "$SOLL"
         return 1
     fi
@@ -311,6 +324,7 @@ sys.exit(0 if ok else 1)' "$PCONFIG/zugang.json" >/dev/null 2>&1; then
     if laeuft; then
         # Der Sollmerker erst nach dem gelungenen Start (Befund Code 6).
         touch "$SOLL"
+        rm -f "$GESCHEITERT" "$WARTET" "$PDATA.upgrade_anfang/merker/"*
         echo "gestartet (PID $(cat "$PID"))"
         return 0
     fi
@@ -327,11 +341,13 @@ sys.exit(0 if ok else 1)' "$PCONFIG/zugang.json" >/dev/null 2>&1; then
     # erst nach dem Erfolg gesetzt; nur fehlende Voraussetzungen nehmen ihn
     # oben zurueck.
     rm -f "$PID"
+    start_gescheitert
     return 1
 }
 
 anhalten() {
-    rm -f "$SOLL"
+    rm -f "$SOLL" "$GESCHEITERT" "$WARTET"
+    [ -n "${UPGD_LAEUFT:-}" ] || rm -f "$PDATA.upgrade_anfang/merker/"* "$PDATA.upgrade_daten/daten/soll_laufen" "$PCONFIG.backup.lief"
     # ALLE eigenen Dienste, nicht nur den aus der PID-Datei.
     ZIEL=$(dienste)
     if [ -z "$ZIEL" ]; then
@@ -386,7 +402,12 @@ case "$1" in
         starten
         ;;
     stop)    anhalten ;;
-    restart) anhalten; sleep 1; starten ;;
+    restart)
+        if [ "$AK_TROTZ_MARKE" != "1" ] && marke_gilt; then
+            echo "Eine Aktualisierung dieses Plugins laeuft - der Dienst wurde nicht angefasst. Lief er vorher und wurde er seitdem nicht angehalten, startet ihn die Installation am Ende selbst; sonst danach erneut starten."
+            exit 0
+        fi
+        anhalten; sleep 1; starten ;;
     status)
         # Gemeldet werden die gefundenen Nummern, nicht der Inhalt der
         # PID-Datei: liegt dort eine fremde oder veraltete Nummer, waere sie
@@ -403,21 +424,24 @@ case "$1" in
         # Nur neu starten, wenn der Dienst laufen SOLL. Ein bewusst
         # angehaltener Dienst bleibt angehalten.
         if [ -f "$SOLL" ] && ! laeuft; then
-            # Zaehler VOR dem Start hochsetzen: gelingt der Start nicht,
-            # ist der Versuch trotzdem geschehen und gehoert gezaehlt.
-            # Die Oberflaeche zeigt den Stand im Reiter Test - ein Dienst,
-            # den der Waechter stuendlich aufsammelt, sieht sonst gesund aus.
-            ZAEHLER="$PDATA/waechter.txt"
-            N=$(cat "$ZAEHLER" 2>/dev/null | head -n 1)
-            case "$N" in ''|*[!0-9]*) N=0 ;; esac
-            printf '%s
-%s
-' "$((N + 1))" "$(date '+%Y-%m-%d %H:%M:%S')" > "$ZAEHLER"
+            # Gezaehlt wird jeder Versuch, auch ein gescheiterter; nur das Warten auf Zugangsdaten nicht.
+            AK_WARTETE=0
+            [ -f "$WARTET" ] && AK_WARTETE=1
             # K20 (seit 0.9.32, Haertung): fehlt der Logordner, scheiterte die Umlenkung unten vor
             # starten() - und damit der Neustart (Probe k20 W1). LoxBerry legt ihn beim Hochfahren an.
             mkdir -p "$PLOG" 2>/dev/null
             echo "[$(date '+%Y-%m-%d %H:%M:%S')] Waechter: Dienst lief nicht, wird neu gestartet." >> "$LOGDATEI"
             starten >> "$STARTLOG" 2>&1
+            AK_RC=$?
+            if [ "$AK_WARTETE" = 0 ] && [ ! -f "$WARTET" ]; then
+                ZAEHLER="$PDATA/waechter.txt"
+                N=$(cat "$ZAEHLER" 2>/dev/null | head -n 1)
+                case "$N" in ''|*[!0-9]*) N=0 ;; esac
+                printf '%s
+%s
+' "$((N + 1))" "$(date '+%Y-%m-%d %H:%M:%S')" > "$ZAEHLER"
+            fi
+            exit "$AK_RC"
         fi
         ;;
     *)

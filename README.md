@@ -16,6 +16,18 @@ System X1.
 > Einspeisegrenze, Notstromreserve und die Begrenzung des Wechselrichters. Sie
 > greifen über `set_station_parm` beziehungsweise `set_device_pv_power` ein.
 
+## Neu in 0.9.54
+
+- **Healthcheck in allen Plugins gleich:** Der Healthcheck läuft jetzt über ein gemeinsames Modul. Die Meldungen gibt es in Deutsch und Englisch, ein Fehler nennt den Namen des Plugins, und bricht die Selbstprüfung ab, steht das da statt eines Fragezeichens. Neu geprüft werden ein Konto ohne Anlage (Warnung) und fehlende Haken im MQTT-Gateway V2 (Hinweis).
+- Fehlt in der `general.json` die Angabe, ob das MQTT-Gateway von selbst startet (LoxBerry 3.0), gilt es jetzt wie bei LoxBerry selbst als eingeschaltet. Bisher meldete das Plugin dort zu Unrecht, das Gateway sei aus.
+- **Healthcheck:** Startet der Dienst nicht, steht das dort jetzt als Fehler; bisher hieß es, er sei angehalten.
+- Fehlende oder beschädigte Zugangsdaten holt die Seite des Plugins beim Öffnen aus der Zweitschrift zurück; der Dienst läuft danach von selbst wieder an.
+- Ein geändertes Anker-Passwort steht sofort auch in der Zweitschrift, nicht erst nach dem nächsten Update.
+- Fehlten die Zugangsdaten beim Update, läuft der Dienst danach von selbst wieder an, sobald sie da sind.
+- Während einer Aktualisierung fassen „Starten“ und „Neu starten“ den Dienst nicht an und sagen es. Die Installation startet ihn am Ende selbst, wenn er vorher lief; „Anhalten“ wirkt weiterhin und gilt auch danach.
+- Wird eine abgebrochene Aktualisierung wiederholt, etwa nach einem Stromausfall, kommen Einstellungen und Daten auf den Stand davor zurück.
+- Springt die Uhr des LoxBerry während einer Aktualisierung zurück, ruht der Hintergrundlauf trotzdem bis zu ihrem Ende. Bisher konnte er mitten in der Aktualisierung anlaufen.
+
 ## Neu in 0.9.53
 
 - **Neuer Reiter „Schaubild“:** Er zeigt den Energiefluss zwischen Photovoltaik, Speicher, Haus und Netz, den Ladestand mit der Reserve und den Verlauf von Ladestand und Leistung über 24 Stunden. Hauslast, Betriebsart, Entladegrenze und Einspeisegrenze lassen sich dort je Anlage vorgeben; das Schalten ist ab Werk aus. Ein Probelauf nennt vorher, was gesendet würde und was es aufhielte, und die Seite führt die letzten 20 Befehle auf.
@@ -178,7 +190,7 @@ bestehende Anlagen.
   schon aus war.
 * **Strompreis (Anzeige):** Abnehmer von `haus/strompreis` (Reiter Einstellungen, ab Werk aus) – Preis jetzt,
   Rang der Stunde und die günstigsten Stunden neben der Betriebsart „Zeitfenster“. Gesteuert wird damit nichts.
-* **LoxBerry-Healthcheck** (`bin/healthcheck`): Dienst, letzter Abruf, Wächter, Befehlsbrücke – ohne Cloud.
+* **LoxBerry-Healthcheck** (`bin/healthcheck`): Zugangsdaten, Dienst, letzter Abruf, Konto ohne Anlage, Wächter, Befehlsbrücke – ohne Cloud.
 * Berichtigt: Rechte der Zweitschrift beim Update (0600), Grenzen je Anlage 0–5000 W und gegen den geltenden
   Wert, Protokoll leeren mit Bestätigungshäkchen (beide Logdateien), Hilfelink auf die eigene Wikiseite,
   Tagwahl bleibt im Reiter, Wurzel und Archivschutz der Bibliothek, Port des Webservers für die Selbstprüfung,

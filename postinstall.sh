@@ -417,11 +417,13 @@ if [ -f "$LIEF" ] && [ ! -f "$MARKE" ]; then
 fi
 if [ -f "$LIEF" ]; then
     DIENST_LIEF=1
+    : > "$PDATA/soll_laufen"   # fehlen die Zugangsdaten, macht dienst.sh daraus wartet_auf_zugang
     if [ -x "$PBIN/dienst.sh" ] && "$PBIN/dienst.sh" start --trotz-marke >/dev/null 2>&1; then
         echo "<OK> Der Dienst wurde wieder gestartet."
     else
         echo "<INFO> Der Dienst lief vor dem Upgrade, liess sich aber nicht"
         echo "<INFO> starten. Bitte im Reiter Einstellungen nachsehen."
+        rm -f "$PDATA/soll_laufen"
     fi
     rm -f "$LIEF"
 fi

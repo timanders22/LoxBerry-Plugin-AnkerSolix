@@ -150,6 +150,7 @@ $ak_post_roh = $ak_post;
  * Faellt die Pruefung durch, wird der POST zurueckgenommen UND gemeldet. Ein
  * Formular, das wortlos nichts tut, schickt den Anwender auf die Suche nach
  * einem Fehler, den es nicht gibt. */
+ak_zugang_heilen();
 $ak_cfg = ak_config(true);
 $ak_token = ak_token();
 $ak_cfg['aktionstoken'] = $ak_token;

@@ -744,6 +744,9 @@ def zugang() -> dict:
 # darauf beantwortet also NICHT die Frage, ob Nachrichten ankommen koennen.
 # Massgeblich ist Gatewayautostart.
 # ---------------------------------------------------------------------------
+def ak_autostart(w): return w is None or str(w).strip().lower() in ("", "1", "true", "yes", "on", "enabled", "enable", "check", "checked", "select", "selected")
+
+
 def mqtt_zustand() -> dict:
     gen = json_lesen(LBHOME / "config" / "system" / "general.json")
     m = gen.get("Mqtt") or gen.get("mqtt") or {}
@@ -755,7 +758,7 @@ def mqtt_zustand() -> dict:
         udp = 0
     return {
         "gefunden": bool(m),
-        "autostart": 1 if str(autostart) in ("1", "true", "True") else 0,
+        "autostart": 1 if m and ak_autostart(autostart) else 0,
         "udpport": udp,
         "broker": str(m.get("Brokerhost", m.get("brokerhost", ""))),
         "brokerport": str(m.get("Brokerport", m.get("brokerport", ""))),
@@ -1352,7 +1355,7 @@ def strompreis_lage(gesehen: dict, jetzt: float) -> dict:
         raster = int(str(w.get("raster", "-1")))
         ab = int(str(w.get("ab", "-1")))
     except ValueError:
-        return {"lage": "unbrauchbar", "grund": "raster/ab keine Zahl"}
+        return {"lage": "unbrauchbar", "grund": f"raster {str(w.get('raster', '-1'))[:16]}, ab {str(w.get('ab', '-1'))[:16]}"}
     vorschau = str(w.get("vorschau", "-"))
     if raster not in (900, 3600) or ab <= 0 or ab % raster:
         return {"lage": "unbrauchbar", "grund": f"raster {raster}, ab {ab}"}
