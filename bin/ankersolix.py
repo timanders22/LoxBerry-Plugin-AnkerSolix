@@ -39,6 +39,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uhrabgleich  # gemeinsames Uhrmodul (Frage 95), Abschrift bin/uhrabgleich.py
+from meld_merker import merker_lesen, merker_schreiben, merker_wartet
 import logging
 import os
 import re
@@ -46,6 +47,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -155,6 +157,7 @@ DATEI_SOLLWERT_EMPFANGEN = PDATA / "sollwert_empfangen"
 DATEI_SOLLWERT_SPERRE = PDATA / "sollwert_empfangen.sperre"
 # 0.9.38 (AK-1): der Rueckfall dieses Ausfalls ist erledigt; ueberlebt einen Neustart des Dienstes.
 DATEI_RUECKFALL_MERKER = PDATA / "rueckfall_merker.json"
+DATEI_MELDE_MERKER = PDATA / "melde_merker.json"
 # Ein Merker weiter als so viele Sekunden in der Zukunft gilt als ungueltig.
 SOLLWERT_ZUKUNFT_S = 60
 # Die Warteschlange der Auftraege (Endpunkt, Reiter Test, Befehlsbruecke).
@@ -555,8 +558,53 @@ def melde_gebremst(schluessel: str, text: str, sekunden: int = 3600) -> None:
         _LOG.warning(text)
 
 
-def benachrichtigen(schwere: int, text: str, schluessel: str = "", sekunden: int = 21600) -> None:
-    """Eine Meldung in den LoxBerry-Benachrichtigungsbereich legen.
+_MELDE_MERKER: dict | None = None
+
+
+def melde_merker() -> dict:
+    """Was schon gemeldet ist. Die Datei uebersteht Neustart und Update; gelesen wird sie einmal je Prozess."""
+    global _MELDE_MERKER
+    if _MELDE_MERKER is None:
+        try:
+            m = json.loads(merker_lesen(DATEI_MELDE_MERKER))
+        except ValueError:
+            m = {}
+        m = m if isinstance(m, dict) else {}
+        for feld, n in (("ansage_noch", 2), ("glocke_noch", 5)):
+            if feld in m:
+                m[feld] = {k: e for k, e in (m[feld].items() if isinstance(m[feld], dict) else ())
+                           if isinstance(e, list) and len(e) == n and all(isinstance(x, (int, float)) for x in e[:2])}
+        _MELDE_MERKER = m
+    return _MELDE_MERKER
+
+
+_MELDE_SPERRE = threading.RLock()     # Hauptlauf und Nebenlauf von meldungen_nachholen()
+
+
+def melde_merker_setzen(schluessel: str, wert) -> None:
+    with _MELDE_SPERRE:
+        melde_merker()[schluessel] = wert
+        merker_schreiben(DATEI_MELDE_MERKER, json.dumps(melde_merker(), ensure_ascii=False))
+
+
+def noch_warten(seit, zuletzt, jetzt) -> bool:
+    """Neuer Versuch nach einer Minute, dann verdoppeln sich die Abstaende bis 15 Minuten."""
+    return 0 <= jetzt - zuletzt < min(900, max(60, zuletzt - seit))
+
+
+def noch_offen(feld: str, schluessel: str, wert=None) -> None:
+    """Was ohne Antwort blieb, je Schluessel merken ("ansage_noch", "glocke_noch"); None streicht es."""
+    with _MELDE_SPERRE:
+        alt = melde_merker().get(feld) or {}
+        neu = {k: w for k, w in alt.items() if k != schluessel}
+        if wert is not None:
+            neu[schluessel] = wert
+        if neu != alt:
+            melde_merker_setzen(feld, neu)
+
+
+def benachrichtigen(schwere: int, text: str, schluessel: str = "", sekunden: int | None = None) -> None:
+    """Eine Meldung in den LoxBerry-Benachrichtigungsbereich legen. Ohne sekunden gilt sie, bis ansage_ausfall() sie aufhebt.
 
     Ohne diesen Weg erfaehrt niemand von einer Stoerung: schreibt der Dienst
     nur ins eigene Protokoll, laeuft er tagelang mit 429-Abweisungen weiter,
@@ -567,53 +615,180 @@ def benachrichtigen(schwere: int, text: str, schluessel: str = "", sekunden: int
     Der Pluginordner wird ausdruecklich mitgegeben, weil die
     LoxBerry-Umgebungsvariablen bei einem Start aus dem Cron fehlen koennen.
     """
-    if not config().get("melden_ein"):
-        return
     schluessel = schluessel or text[:40]
-    jetzt = time.time()
-    if jetzt - _LETZTE_MELDUNG.get("notify_" + schluessel, 0) < sekunden:
+    if not config().get("melden_ein"):
+        if melde_merker().get("notify_" + schluessel, 0) != int(sekunden is None):     # 1: auf einem anderen Weg gemeldet
+            melde_merker_setzen("notify_" + schluessel, int(sekunden is None))
+        noch_offen("glocke_noch", schluessel)
         return
-    # Die Sperre gilt erst nach einer GELUNGENEN Meldung (Befund Code 8): bis
-    # 0.9.21 wurde sie vor dem Versuch gesetzt und der Rueckgabewert
-    # verworfen - ein kaputter Meldeweg blieb stumm und unterdrueckte die
-    # naechste Meldung sechs Stunden lang.
+    jetzt = time.time()
+    zuletzt = zahl(melde_merker().get("notify_" + schluessel)) or 0
+    if zuletzt and (sekunden is None or 0 <= jetzt - zuletzt < sekunden):
+        return
+    seit, versuch = ((melde_merker().get("glocke_noch") or {}).get(schluessel) or [int(jetzt), 0])[:2]
+    if not noch_warten(seit, versuch, jetzt):
+        noch_offen("glocke_noch", schluessel, [seit, versuch, schwere, text, sekunden])
+        meldungen_nachholen()
+
+
+def _ablegen(schwere: int, text: str) -> bool:
+    # Die Sperre gilt erst nach einer GELUNGENEN Meldung (Befund Code 8).
     if not NOTIFY.is_file():
         melde_gebremst("notify", f"Benachrichtigung nicht moeglich: {NOTIFY.name} fehlt.")
-        return
+        return False
     try:
         erg = subprocess.run(["php", str(NOTIFY), str(int(schwere)), text, PNAME],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              timeout=15, check=False)
     except (OSError, subprocess.SubprocessError) as err:
         melde_gebremst("notify", f"Benachrichtigung nicht moeglich: {err}")
-        return
-    if erg.returncode != 0:
+        return b"ABLEGEN" in (getattr(err, "stdout", None) or b"")
+    if erg.returncode != 0 or b"ABLEGEN" not in erg.stdout:
         zeilen = (erg.stderr or b"").decode("utf-8", "replace").strip().splitlines()
         grund = zeilen[0].strip()[:200] if zeilen else "keine Ausgabe"
         melde_gebremst("notify", f"Benachrichtigung gescheitert (Rueckgabe {erg.returncode}): {grund}")
-        return
-    _LETZTE_MELDUNG["notify_" + schluessel] = jetzt
+        return False
+    return True
 
 
 ANSAGE_BRUECKE = Path(__file__).resolve().parent / "ak_ansage.php"
-_ANSAGE_AUSFALL = [False]
 
 
-def ansage(anlass: str) -> None:
+def ansage(anlass: str, seit: int = 0) -> str:
     """Einen Anlass an bin/ak_ansage.php geben (seit 0.9.35). Die Bruecke legt nur hin und kehrt zurueck;
-    Ausgabeart, Nachtruhe, Sperre und Schalter prueft die gemeinsame Sprachausgabe. Ein Fehler stoert den Dienst nicht."""
+    Ausgabeart, Nachtruhe, Sperre und Schalter prueft die gemeinsame Sprachausgabe. Ein Fehler stoert den Dienst nicht.
+    seit: der erste Versuch; was seither hinausging, legt sie nicht noch einmal. Rueckgabe: ihre Kennung, "" bei einem Fehler."""
     try:
-        subprocess.run(["php", str(ANSAGE_BRUECKE), anlass, PNAME], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                       timeout=15, check=False)
+        erg = subprocess.run(["php", str(ANSAGE_BRUECKE), anlass, PNAME, str(int(seit))], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                             timeout=15, check=False)
+        return "" if erg.returncode else erg.stdout.decode("ascii", "replace").strip().rpartition("KENNUNG=")[2]
     except (OSError, subprocess.SubprocessError) as err:
         melde_gebremst("ansage", f"Ansage nicht moeglich: {err}")
+        return ""
+
+
+def ansage_melden(anlass: str) -> None:
+    noch_offen("ansage_noch", anlass, [int(time.time()), 0])
+    meldungen_nachholen()
+
+
+_NACHHOLEN = None     # der Nebenlauf von meldungen_nachholen()
+_ABLAGE = None        # (Schluessel, seit) der Benachrichtigung, die er gerade ablegt
+
+
+def meldungen_nachholen() -> None:
+    """Ablegen, was offen ist, im Nebenlauf, damit Steuerbefehle und Lebenszeichen nicht warten; blieb eine Antwort aus,
+    folgt ein neuer Versuch in wachsendem Abstand."""
+    global _NACHHOLEN
+    with _MELDE_SPERRE:
+        if (_NACHHOLEN is None or not _NACHHOLEN.is_alive()) and _faellig():
+            _NACHHOLEN = threading.Thread(target=_nachholen, name="nachholen", daemon=True)
+            _NACHHOLEN.start()
+
+
+def _faellig() -> tuple | None:
+    """Was als Naechstes hinaus muss: (Feld, Schluessel, Eintrag); Ansagen zuerst."""
+    m, jetzt = melde_merker(), time.time()
+    for feld in ("ansage_noch", "glocke_noch"):
+        for schluessel, eintrag in list((m.get(feld) or {}).items()):
+            if noch_warten(eintrag[0], eintrag[1], jetzt):
+                continue
+            if feld == "ansage_noch" or config().get("melden_ein"):
+                return feld, schluessel, eintrag
+            noch_offen(feld, schluessel)
+    return None
+
+
+def _nachholen() -> None:
+    global _NACHHOLEN, _ABLAGE
+    while True:
+        with _MELDE_SPERRE:
+            auftrag = _faellig()
+            if auftrag is None:
+                _NACHHOLEN = None
+                return
+            feld, schluessel, eintrag = auftrag
+            _ABLAGE = (schluessel, eintrag[0]) if feld == "glocke_noch" else None
+        jetzt = time.time()
+        if feld == "ansage_noch":
+            weg = bool(ansage(schluessel, eintrag[0]))
+        else:
+            weg = _ablegen(eintrag[2], eintrag[3])
+        _erledigt(feld, schluessel, eintrag[0], weg, jetzt)
+
+
+def _erledigt(feld: str, schluessel: str, seit: int, weg: bool, jetzt: float) -> None:
+    global _ABLAGE
+    with _MELDE_SPERRE:
+        _ABLAGE = None
+        offen = (melde_merker().get(feld) or {}).get(schluessel)
+        if not offen or offen[0] != seit:     # inzwischen aufgehoben
+            return
+        if weg and feld == "glocke_noch":
+            melde_merker_setzen("notify_" + schluessel, int(jetzt))
+        noch_offen(feld, schluessel, None if weg else [seit, int(jetzt)] + offen[2:])
+
+
+def nachholen_beenden(sekunden: float) -> None:
+    """Vor dem Ende des Dienstes: Was danach noch beim Webserver liegt, gilt als abgelegt - sonst kaeme es doppelt."""
+    faden = _NACHHOLEN
+    if faden is not None:
+        faden.join(sekunden)
+        with _MELDE_SPERRE:
+            if faden.is_alive() and _ABLAGE:
+                _erledigt("glocke_noch", *_ABLAGE, True, time.time())
 
 
 def ansage_ausfall(gestoert: bool) -> None:
-    """Nur die Flanke spricht: der Eintritt einmal, die Rueckkehr einmal."""
-    if gestoert != _ANSAGE_AUSFALL[0]:
-        _ANSAGE_AUSFALL[0] = gestoert
-        ansage("ausfall" if gestoert else "wieder")
+    """Die Flanke spricht: der Eintritt einmal, die Rueckkehr einmal. Fiel der Eintritt in die Sperre, fragt "haelt_an" nach
+    deren Ende noch einmal; fand eine Meldung keinen Broker, bringen "haelt_an" und "entwarnen" sie spaeter hinaus. Die
+    Rueckkehr gibt auch die Benachrichtigung wieder frei."""
+    frei = not gestoert and melde_merker().pop("notify_abruf_alt", None) is not None
+    wechsel = gestoert != bool(melde_merker().get("ausfall"))
+    if wechsel or frei:
+        melde_merker_setzen("ausfall", int(gestoert))
+    if not gestoert:
+        noch_offen("glocke_noch", "abruf_alt")
+    if wechsel:
+        noch_offen("ansage_noch", "wieder" if gestoert else "ausfall")
+        ansage_melden("ausfall" if gestoert else "wieder")
+    elif {"ausfall", "wieder"} & set(melde_merker().get("ansage_noch") or {}):
+        meldungen_nachholen()
+    elif merker_wartet(PDATA).get("ausfall"):
+        ansage("haelt_an" if gestoert else "entwarnen")
+
+
+def ausfall_faellig(cfg: dict, lox_ts: int, laufzeit: float) -> bool:
+    """Ist ein ausbleibender Abruf zu melden? Gezaehlt wird nur, was dieser Dienst beobachtet hat: Nach einem Start laeuft
+    die Frist neu. Grenze wie im healthcheck (ak_gesund_lage())."""
+    alter = laufzeit if lox_ts <= 0 else min(laufzeit, time.time() - lox_ts)
+    return alter > max(int(cfg["melden_alter"]), 3 * int(cfg["intervall"]))
+
+
+_WEGE_AUS = 0.0      # time.monotonic(), als zuletzt kein Meldeweg an war
+_WEGE_STUMM = 0.0    # bis dahin nicht nach den Wegen fragen: die Bruecke antwortete nicht
+
+
+def ausfall_melden(cfg: dict, lox_ts: int, gestartet: float, fehler: str) -> None:
+    """Ein Durchgang ohne Abruf. Ist kein Weg an (LoxBerry-Benachrichtigung, Ansage, SignalBot), gilt nichts als gemeldet,
+    und die Frist zaehlt ab dem Einschalten."""
+    global _WEGE_AUS, _WEGE_STUMM
+    an = "AN" if cfg.get("melden_ein") or time.monotonic() < _WEGE_STUMM else ansage("an")
+    if an == "":
+        _WEGE_STUMM = time.monotonic() + 900
+    if an == "AUS":
+        _WEGE_AUS = time.monotonic()
+        for k in ("ausfall", "notify_abruf_alt"):
+            if melde_merker().get(k):
+                melde_merker_setzen(k, 0)
+        noch_offen("ansage_noch", "ausfall")
+        return
+    if not ausfall_faellig(cfg, lox_ts, time.monotonic() - max(gestartet, _WEGE_AUS)):
+        return
+    seit = (f"seit {(int(time.time()) - lox_ts) // 60} min kein erfolgreicher Abruf" if lox_ts > 0
+            else "bisher kein erfolgreicher Abruf")
+    benachrichtigen(3, f"Anker SOLIX: {seit}. Letzte Meldung: {fehler or 'unbekannt'}", "abruf_alt")
+    ansage_ausfall(True)
 
 
 # ---------------------------------------------------------------------------
@@ -2571,7 +2746,7 @@ async def rueckfall_pruefen(api, cfg: dict) -> None:
                 f"'{modus}' zurueckgestellt ({', '.join(getan)}).")
         _LOG.warning(text)
         benachrichtigen(4, text, "rueckfall", 3600)
-        ansage("rueckfall")
+        ansage_melden("rueckfall")
 
 
 # ---------------------------------------------------------------------------
@@ -2640,8 +2815,9 @@ def abbild_schreiben(api, cfg: dict, ok: int, fehler: str = "", zusatz: dict | N
     # beschreibt ("Sekunden seit dem letzten erfolgreichen Abruf", Schwelle
     # 300 s), konnte niemals ansprechen: bei einer drei Tage langen Stoerung
     # blieb ALTER unter 60.
+    # Ein Stand aus der Zukunft (die Uhr ging vor) zaehlt ab jetzt.
     alt = json_lesen(DATEI_LOXONE)
-    ts = int(time.time()) if ok else int(alt.get("ts") or 0)
+    ts = int(time.time()) if ok else min(int(alt.get("ts") or 0), int(time.time()))
 
     # Neustart waehrend einer Stoerung (Verbesserung a2, 30.09.2026): nach
     # dem Start sind api.sites und api.devices leer, bis update_sites()
@@ -2802,6 +2978,7 @@ async def _dienst_lauf(einmal: bool, freigeben: bool, frist, z: dict, leser) -> 
     from aiohttp import ClientSession
     from api.api import AnkerSolixApi
     cfg = config()
+    gestartet = time.monotonic()
     _uhr_spur = uhrabgleich.uhr_aiohttp_spur(str(PDATA))  # Uhrmodul (Frage 95), nur lesend
     async with ClientSession(timeout=frist, trace_configs=[_uhr_spur] if _uhr_spur is not None else None) as sitzung:
         api = AnkerSolixApi(z["email"], z["passwort"], cfg["land"], sitzung, _LOG)
@@ -2938,23 +3115,20 @@ async def _dienst_lauf(einmal: bool, freigeben: bool, frist, z: dict, leser) -> 
 
             # Meldeweg: erst wenn das Abbild wirklich zu alt geworden ist.
             # Ein einzelner Aussetzer ist kein Anlass - drei Stunden Stille
-            # sind einer, und niemand merkt sie von selbst.
+            # sind einer, und niemand merkt sie von selbst. Auch nach einer
+            # Pause genuegt der erste Fehlversuch nicht (ausfall_faellig()).
             # ts 0 heisst "noch nie" (Befund Code 3) - keine Rechnung ab 1970.
             lox_ts = int(json_lesen(DATEI_LOXONE).get("ts") or 0)
-            lox_alter = int(time.time()) - lox_ts if lox_ts > 0 else -1
-            if not ok and (lox_alter < 0 or lox_alter > int(cfg["melden_alter"])):
-                seit = (f"seit {lox_alter // 60} min kein erfolgreicher Abruf" if lox_alter >= 0
-                        else "bisher kein erfolgreicher Abruf")
-                benachrichtigen(3, f"Anker SOLIX: {seit}. Letzte Meldung: {fehler or 'unbekannt'}",
-                                "abruf_alt")
-                ansage_ausfall(True)
-
-            if ok:
+            if not ok:
+                ausfall_melden(cfg, lox_ts, gestartet, fehler)
+            else:
                 ansage_ausfall(False)
                 await rueckfall_pruefen(api, cfg)
                 _LOG.debug("Abruf %s: %s Anlagen, %s Geraete", zyklus, len(api.sites), len(api.devices))
+            meldungen_nachholen()
             zyklus += 1
             if einmal:
+                nachholen_beenden(20.0)
                 return 0 if ok else 1
 
             # Wartezeit in Sekundenschritten, damit Befehle aus der
@@ -2976,8 +3150,10 @@ async def _dienst_lauf(einmal: bool, freigeben: bool, frist, z: dict, leser) -> 
                     lebenszeichen_senden(config(), leser=leser)
                 except Exception as err:  # noqa: BLE001 - ein Lebenszeichen haelt den Dienst nie an
                     melde_gebremst("lebenszeichen", f"Lebenszeichen nicht gesendet: {fehlertext(err)}", 3600)
+                meldungen_nachholen()
                 await asyncio.sleep(1)
                 rest -= 1
+    nachholen_beenden(5.0)
     _LOG.info("Dienst beendet.")
     return 0
 

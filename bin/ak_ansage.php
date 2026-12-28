@@ -1,7 +1,7 @@
 <?php
 /**
  * Anker SOLIX - Bruecke vom Python-Dienst zur gemeinsamen Sprachausgabe (seit 0.9.35).
- * Aufruf: php ak_ansage.php <anlass> <pluginordner>. Anlaesse: ausfall, wieder, rueckfall. Legt nur hin und kehrt sofort zurueck; es spricht ein eigener Vorgang.
+ * Aufruf: php ak_ansage.php <anlass> <pluginordner> [<Unix-Zeit des ersten Versuchs>]. Anlaesse: ausfall, haelt_an, wieder, entwarnen, rueckfall; an fragt, ob fuer den Ausfall ein Weg an ist (Kennung AN oder AUS). Legt nur hin und kehrt sofort zurueck; es spricht ein eigener Vorgang.
  * Ausgabe: eine ASCII-Zeile, nie ein Text oder Token. Rueckgabe 0 gelegt oder nichts zu tun, 1 nicht ausfuehrbar.
  */
 if (PHP_SAPI !== 'cli') {
@@ -10,7 +10,7 @@ if (PHP_SAPI !== 'cli') {
 }
 $ak_a = isset($argv[1]) ? (string) $argv[1] : '';
 $ak_o = isset($argv[2]) ? (string) $argv[2] : '';
-if (!in_array($ak_a, array('ausfall', 'wieder', 'rueckfall'), true) || preg_match('/^[A-Za-z0-9_-]{1,64}\z/', $ak_o) !== 1) {
+if (!in_array($ak_a, array('ausfall', 'haelt_an', 'wieder', 'entwarnen', 'rueckfall', 'an'), true) || preg_match('/^[A-Za-z0-9_-]{1,64}\z/', $ak_o) !== 1) {
     echo "ANSAGE;STAND=0;KENNUNG=AUFRUF\n";
     exit(1);
 }
@@ -36,5 +36,5 @@ if (!is_file($ak_lib)) {
 putenv('LBHOMEDIR=' . $ak_h);
 putenv('LBPPLUGINDIR=' . $ak_o);
 require_once $ak_lib;
-echo 'ANSAGE;STAND=1;KENNUNG=' . strtoupper((string) ak_ansage_anlass($ak_a)) . "\n";
+echo 'ANSAGE;STAND=1;KENNUNG=' . strtoupper((string) ak_ansage_anlass($ak_a, isset($argv[3]) ? (int) $argv[3] : 0)) . "\n";
 exit(0);

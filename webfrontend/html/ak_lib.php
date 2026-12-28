@@ -515,10 +515,12 @@ function ak_config($erzeugen = true)
 function ak_config_speichern($cfg)
 {
     $p = ak_paths();
+    $eben_ein = !empty($cfg['wache_lb_melden']) && empty(ak_config(false)['wache_lb_melden']);
     // 0600: die Konfiguration traegt das Aktionstoken (Befund Code 11).
     if (!ak_json_schreiben($p['config'], $cfg, 0600)) {
         return false;
     }
+    if ($eben_ein) { foreach (ak_anlagen() as $nr => $g) { meld_merker_schreiben(ak_wache_runde_datei($nr), '|', 0600); } }     // '|': eingeschaltet, noch niemand genannt
     // Die Zweitschrift wird erst erneuert, wenn die Konfiguration ganz
     // geschrieben und zurueckgelesen gleich ist - das prueft der Helfer.
     ak_json_schreiben($p['sicherung'], $cfg, 0600);
@@ -1022,6 +1024,11 @@ function ak_dienst($befehl)
     $ausgabe = array();
     $code = 0;
     @exec(escapeshellcmd($skript) . ' ' . escapeshellarg($befehl) . ' 2>&1', $ausgabe, $code);
+    if ($befehl === 'stop' && $code === 0) {     // angehalten: kein Ausfall gilt mehr als gemeldet
+        $f = ak_paths()['datadir'] . '/melde_merker.json';
+        $m = json_decode(meld_merker_lesen($f), true);
+        if (is_array($m)) { meld_merker_schreiben($f, json_encode(array('ausfall' => 0, 'notify_abruf_alt' => 0, 'ansage_noch' => null, 'glocke_noch' => null) + $m)); }
+    }
     return array($code === 0 ? 1 : 0, implode("\n", $ausgabe));
 }
 
@@ -1655,8 +1662,8 @@ function ak_sollwert_empfangen_vermerken()
  *     sonst hoechstens eine je Fenster,
  *   - in der Antwort (;SCHREIBER=n),
  *   - im Reiter Test (die Schreiber der letzten 24 h mit Zeitpunkt und Anzahl),
- *   - bei einer neuen Runde und nur mit wache_lb_melden (ab Werk aus) als
- *     LoxBerry-Meldung (SEVERITY 4).
+ *   - nur mit wache_lb_melden (ab Werk aus) als LoxBerry-Meldung (SEVERITY 4), wenn in der
+ *     Runde ein Schreiber steht, der noch nicht gemeldet ist (ak_wache_lb_runde()).
  * Abgewiesen wird dadurch NICHTS (melden ab Werk an, Entscheidung Nr. 25).
  *
  * SPERREN (wache_sperren_ein, ab Werk aus): ein Befehl eines Schreibers, der
@@ -1924,6 +1931,26 @@ function ak_wache_fortschreiben(array $m, $von, $ip, $art, $abgewiesen, $jetzt, 
                  array_values($fenster), $melden, $neu);
 }
 
+/** Die gemeldeten Schreiber der Wache, im Datenordner: sie ueberstehen Neustart und Update. */
+function ak_wache_runde_datei($anlage)
+{
+    return ak_paths()['datadir'] . '/wache_runde_anlage' . (int) $anlage;
+}
+
+/**
+ * Die mit einer LoxBerry-Meldung schon genannten Schreiber; $neu ergaenzt sie. $f: ak_wache_runde_datei(), $m: der
+ * fortgeschriebene Merker. Vergessen werden sie, wenn die Meldung aus ist (!$an) oder 24 h lang nur ein Schreiber da war.
+ */
+function ak_wache_lb_runde($f, $an, array $m, $jetzt, array $neu = array())
+{
+    $alt = meld_merker_lesen($f);
+    $x = empty($m['schreiber']) ? array() : reset($m['schreiber']);
+    $allein = isset($x['erst']) && count($m['schreiber']) < 2 && $jetzt - (int) $x['erst'] >= AK_WACHE_AUFBEWAHREN_S;
+    $l = $an && !$allein ? array_slice(array_unique(array_merge(array_filter(explode('|', $alt)), $neu)), -50) : array();
+    if (implode('|', $l) !== $alt) { meld_merker_schreiben($f, implode('|', $l), 0600); }
+    return $l;
+}
+
 /** Ein Schreiber als Text (Kennung@Absender, ohne Kennung so benannt). $ohne: das Wort
  *  fuer "ohne Kennung" - das Protokoll bleibt deutsch, der Reiter Test reicht die
  *  Sprachdatei herein. */
@@ -2022,13 +2049,12 @@ function ak_wache_lb_melden($text)
         return false;
     }
     $GLOBALS['lbpplugindir'] = ak_paths()['plugin'];
-    notify_ext(array(
+    return meld_glocke(array(
         'PACKAGE'  => ak_paths()['plugin'],
         'NAME'     => 'Anker SOLIX',
         'MESSAGE'  => (string) $text,
         'SEVERITY' => 4,
     ));
-    return true;
 }
 
 /**
@@ -2043,6 +2069,8 @@ function ak_wache_merken($anlage, $von, $ip, $art, $abgewiesen, array $w, $sperr
     $fenster_s = 60 * (int) $w['wache_fenster_min'];
     $jetzt = time();
     $f = ak_wache_datei($nr);
+    $gesagt_datei = ak_wache_runde_datei($nr);
+    $an = (int) $w['wache_lb_melden'] === 1;
     $erg = null;
     $unlesbar = -1;
     // Angelegt wird nur der Merker selbst, kein Ordner.
@@ -2066,10 +2094,12 @@ function ak_wache_merken($anlage, $von, $ip, $art, $abgewiesen, array $w, $sperr
                 $m = array();
             }
             list($m2, $fenster, $melden, $neu) = ak_wache_fortschreiben($m, $von, $ip, $art, $abgewiesen, $jetzt, $fenster_s);
+            $m2['lb_datei'] = 1;     // ohne dieses Feld ist die Runde im Merker schon gemeldet
             $inhalt = (string) json_encode($m2);
             if ($inhalt !== '' && @ftruncate($fh, 0) && @rewind($fh)
                     && @fwrite($fh, $inhalt) === strlen($inhalt) && @fflush($fh)) {
-                $erg = array($fenster, $melden, $neu);
+                $erg = array($fenster, $melden, ak_wache_lb_runde($gesagt_datei, $an, $m2, $jetzt,
+                    empty($m['lb_datei']) && !empty($m['runde']) && meld_merker_lesen($gesagt_datei) === '' ? explode('|', (string) $m['runde']) : array()));
             }
             @flock($fh, LOCK_UN);
         }
@@ -2089,7 +2119,7 @@ function ak_wache_merken($anlage, $von, $ip, $art, $abgewiesen, array $w, $sperr
         return $aus;
     }
     ak_wache_zustand('merker' . $nr, false, '', 'Schreiber-Wache (Anlage ' . $nr . '): der Merker ist wieder lesbar.');
-    list($fenster, $melden, $neu) = $erg;
+    list($fenster, $melden, $gesagt) = $erg;
     $aus['anzahl'] = count($fenster);
     if ($melden) {
         $text = 'Schreiber-Wache (Anlage ' . $nr . '): ' . count($fenster) . ' Schreiber in den letzten '
@@ -2099,9 +2129,8 @@ function ak_wache_merken($anlage, $von, $ip, $art, $abgewiesen, array $w, $sperr
                   : '. Nichts abgewiesen (Sperren aus).'));
         ak_wache_log($text, 'WARNING');
         // Erst nach fclose: die Meldung haelt den Merker nie.
-        if ($neu && (int) $w['wache_lb_melden'] === 1) {
-            ak_wache_lb_melden($text);
-        }
+        $runde = explode('|', $m2['runde']);
+        if ($an && array_diff($runde, $gesagt) && ak_wache_lb_melden($text)) { ak_wache_lb_runde($gesagt_datei, true, $m2, $jetzt, $runde); }
     }
     return $aus;
 }
@@ -2210,6 +2239,8 @@ function ak_wache_anwenden($aktion, $wert, $anlage, $von)
         if (!$m['merker']) {
             $aus['zusatz'] .= ';WACHE=MERKER';
         }
+    } else {
+        ak_wache_lb_runde(ak_wache_runde_datei($nr), false, array(), time());
     }
     if ($abweisen) {
         $aus['abweisen'] = true;
@@ -4447,7 +4478,7 @@ function ak_ansage_anlaesse()
 function ak_ansage_anlass_an($a, $cfg = null)
 {
     if ($cfg === null) { $cfg = ak_ansage_cfg(); }
-    return ak_ansage_anlass_sprache($a, $cfg) || meld_anlass_an(ak_meld_block($cfg), (string) $a);
+    return meld_anlass_an(ak_meld_block($cfg), (string) $a) || (ak_ansage_anlass_sprache($a, $cfg) && ansage_hoerbar(ak_tts($cfg), ak_ansage_regeln($cfg), ak_ansage_k()));
 }
 
 /** Ist der Haken dieses Anlasses fuer die ANSAGE gesetzt? (bis 0.9.49 hiess das ak_ansage_anlass_an()) */
@@ -4579,19 +4610,12 @@ function ak_ansage_warte($fn)
 {
     $d = ak_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $f = $d . '/ansage_warte.json';
-    $h = @fopen($f, 'c+');
-    if ($h === false) { return null; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return null; }
+    $h = meld_auf($d . '/ansage_warte.json');
+    if ($h === null) { return null; }
     $alt = json_decode((string) stream_get_contents($h), true);
     list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
+    meld_fuellen($h, $neu);
     fclose($h);
-    @chmod($f, 0600);
     return $erg;
 }
 
@@ -4687,11 +4711,11 @@ function ak_ansage_direkt($text, array $e = array(), $tts = null)
  * Der Sender: eigene Sperre, nimmt die Warteliste und spricht nach den Regeln. "aus" und "kein Ziel eingerichtet" hinterlassen keine Zeile;
  * ein gescheitertes Ziel genau eine je Aenderung (ab Werk EIN darf kein Protokoll vollaufen). Text und Token stehen nie im Protokoll.
  */
-function ak_ansage_senden($jetzt = null)
+function ak_ansage_senden($jetzt = null, $noch = 20)
 {
     $d = ak_paths()['datadir'];
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $fh = @fopen($d . '/ansage_senden.lock', 'c');
+    $fh = @fopen(meld_ort($d . '/ansage_senden.lock'), 'c');
     if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) { return 'laeuft'; }
     $erg = 'nichts';
     $l = ak_ansage_warte(function ($alt) { return array(array(), $alt); });
@@ -4700,6 +4724,7 @@ function ak_ansage_senden($jetzt = null)
     foreach (is_array($l) ? $l : array() as $e) {
         if (is_array($e) && isset($e['zeit']) && $jetzt - (int) $e['zeit'] <= AK_ANSAGE_HOECHSTALTER) { $frisch[] = $e; }
     }
+    $frisch = meld_ueberholt($frisch);
     if ($frisch) {
         $conf = ak_ansage_cfg();
         ak_ansage_token_pflegen($conf);
@@ -4713,12 +4738,14 @@ function ak_ansage_senden($jetzt = null)
             $lage = $a['r']['stand'] === 1 ? 'gesprochen' : ansage_kurz($a['r']);
             if ($a['r']['stand'] === 1 || (string) @file_get_contents($merk) !== $lage) { ak_ansage_zeile('Ansage: ' . ansage_regel_kurz($a)); }
             @file_put_contents($merk, $lage);
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
+        } elseif (!in_array($a['regel'], array('AUS', 'KEIN_ZIEL', 'KEIN_TEXT'), true)) {     // KEIN_TEXT: alles war nur fuer SignalBot
             ak_ansage_zeile('Ansage entfaellt: ' . ansage_regel_kurz($a));
         }
     }
     flock($fh, LOCK_UN);
     fclose($fh);
+    // was waehrend des Sendens dazukam, traf auf die Sperre
+    if ($noch > 0 && ak_ansage_warte(function ($alt) { return array($alt, count($alt)); })) { ak_ansage_senden($jetzt, $noch - 1); }
     return $erg;
 }
 
@@ -4729,13 +4756,39 @@ function ak_ansage_zeile($t)
     if (is_dir($d)) { @file_put_contents($d . '/ankersolix.log', date('Y-m-d H:i:s') . ' INFO ' . $t . "\n", FILE_APPEND | LOCK_EX); }
 }
 
-/** Aus bin/ak_ansage.php: einen Anlass hinlegen. Ausfall und Rueckkehr haengen am Haken 'ausfall', "wieder da" nur nach einem gesprochenen Ausfall. */
-function ak_ansage_anlass($anlass)
+/** Fiel eine Stoerung in die Sperre und haelt sie an: die Wege, auf denen sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function ak_meld_nachholen($s, $stand, $jetzt)
 {
-    $haken = $anlass === 'wieder' ? 'ausfall' : $anlass;
-    if (!in_array($haken, array('ausfall', 'rueckfall'), true) || !ak_ansage_anlass_an($haken)) { return 'aus'; }
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = ak_paths()['datadir'];
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d, $s) {
+        $c = ak_ansage_cfg();
+        $a = (string) strtok($s, '|:');
+        return array('block' => ak_meld_block($c), 'm' => ak_meld_block($c)['sperre_min'], 'a' => ak_ansage_regeln($c)['sperre_min'], 'ordner' => $d,
+            'ansage' => ak_ansage_anlass_sprache($a, $c) && ansage_hoerbar(ak_tts($c), ak_ansage_regeln($c), ak_ansage_k()));
+    });
+}
+
+/** Aus bin/ak_ansage.php: einen Anlass hinlegen. Ausfall und Rueckkehr haengen am Haken 'ausfall', "wieder da" nur nach einem gesprochenen
+ *  Ausfall; "haelt_an" legt den Ausfall nur, wenn sein Eintritt in die Sperre fiel und sie vorbei ist; "entwarnen" bringt eine Entwarnung
+ *  hinaus, die keinen Broker fand. $seit: der erste Versuch, auf den die Antwort ausblieb; ging der Anlass seither hinaus, kommt
+ *  er nicht noch einmal. */
+function ak_ansage_anlass($anlass, $seit = 0)
+{
+    $haken = in_array($anlass, array('wieder', 'haelt_an', 'entwarnen', 'an'), true) ? 'ausfall' : $anlass;
+    if (!in_array($haken, array('ausfall', 'rueckfall'), true)) { return 'aus'; }
+    $an = ak_ansage_anlass_an($haken);
+    if ($an && $anlass === 'an') { return 'an'; }
+    if (meld_seither($anlass, $seit, ak_paths()['datadir']) !== '') { return 'schon'; }
+    $weg = $haken !== 'ausfall' ? '' : ak_meld_nachholen('ausfall', !$an || $anlass === 'wieder' || $anlass === 'entwarnen' ? 0 : ($anlass === 'ausfall' ? 2 : 1), time());
+    if (!$an) { return 'aus'; }
+    if ($anlass === 'haelt_an' || $anlass === 'entwarnen') {
+        if ($weg === '') { return 'nichts'; }
+        $anlass = 'ausfall';
+    }
     $e = array('schluessel' => $anlass, 'text' => ak_t('ANSAGEPLUGIN.SATZ_' . strtoupper($anlass)));
     if ($anlass === 'wieder') { $e['nur_nach'] = 'ausfall'; }
+    if ($weg !== '') { $e['weg'] = $weg; }
     ak_ansage_token_pflegen();
     return ak_ansage_legen(array($e));
 }
